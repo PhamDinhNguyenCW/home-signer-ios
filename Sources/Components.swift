@@ -43,8 +43,8 @@ struct StatusChip: View {
     var body: some View {
         let (text, color, icon): (String, Color, String) = {
             if let p = app.progress { return (p.stage, .blue, "gearshape.2") }
-            if store.tasks.contains(where: { $0.id == app.id }) { return ("Đang cài", .blue, "arrow.down.circle") }
-            if app.error != nil { return ("Lỗi", .red, "exclamationmark.triangle.fill") }
+            if app.installing { return ("Đang cài", .blue, "arrow.down.circle") }
+            if app.error != nil || app.installError != nil { return ("Lỗi", .red, "exclamationmark.triangle.fill") }
             if app.signedAt == nil { return ("Chờ ký", .orange, "clock") }
             if store.isInstalled(app) { return ("Đã cài", .green, "checkmark.circle.fill") }
             return ("Chờ cài", .orange, "arrow.down.app")

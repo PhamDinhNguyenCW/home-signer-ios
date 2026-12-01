@@ -15,15 +15,6 @@ targets:
     sources:
       - path: Sources
       - path: Resources
-    dependencies:
-      # Thư viện idevice (Rust, MIT) – CI tải bản phát hành v0.1.68 về Frameworks/
-      - framework: Frameworks/IDevice.xcframework
-        embed: false
-      - sdk: Security.framework
-      - sdk: SystemConfiguration.framework
-      - sdk: CoreFoundation.framework
-      - sdk: libc++.tbd
-      - sdk: libresolv.tbd
     info:
       path: Info.plist
       properties:

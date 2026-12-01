@@ -3,61 +3,41 @@ import Foundation
 import SwiftUI
 import UserNotifications
 
+/// App chỉ điều khiển: Dell ở nhà ký và tự cài vào iPhone (Wi-Fi nhà hoặc cáp).
 @MainActor
 final class SignerStore: ObservableObject {
     @AppStorage("serverURL") var serverURL: String = "https://192.168.1.252:8443"
     @AppStorage("webPassword") var webPassword: String = ""
-    @AppStorage("deviceUDID") var deviceUDID: String = ""
-    @AppStorage("deviceName") var deviceName: String = "iPhone"
-    @AppStorage("autoInstall") var autoInstall: Bool = true
     @AppStorage("selectedAccount") var selectedAccount: String = ""
-    /// appId -> signedAt đã cài trên máy này
-    @AppStorage("installedVersions") private var installedJSON: String = "{}"
 
     @Published var status: ServerStatus?
     @Published var connectionError: String?
-    @Published var deviceReachable: Bool?
     @Published var tasks: [LocalTask] = []
     @Published var toast: String?
 
     private var pollTask: Task<Void, Never>?
-    private var installing = false
-    private let installer = DeviceInstaller.shared
 
-    var api: APIClient {
-        APIClient(baseURL: serverURL, password: webPassword, deviceUDID: deviceUDID, deviceName: deviceName)
-    }
+    var api: APIClient { APIClient(baseURL: serverURL, password: webPassword, deviceUDID: "", deviceName: "iPhone") }
 
     var isConnected: Bool { status != nil && connectionError == nil }
     var accounts: [Account] { status?.accounts ?? [] }
     var apps: [SignedApp] { status?.apps ?? [] }
+    var pairedDevice: Device? { status?.devices.first { $0.paired } }
 
     func account(_ id: String?) -> Account? { accounts.first { $0.id == id } }
-
     func absoluteURL(_ path: String?) -> URL? { path.flatMap { api.url($0) } }
+    func isInstalled(_ app: SignedApp) -> Bool { app.installed }
+    func needsInstall(_ app: SignedApp) -> Bool { app.signedAt != nil && !app.installed }
 
-    // MARK: - Đã cài bản nào
-
-    private var installed: [String: String] {
-        get { (try? JSONDecoder().decode([String: String].self, from: Data(installedJSON.utf8))) ?? [:] }
-        set { installedJSON = String(data: (try? JSONEncoder().encode(newValue)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}" }
-    }
-
-    func isInstalled(_ app: SignedApp) -> Bool { app.signedAt != nil && installed[app.id] == app.signedAt }
-
-    func needsInstall(_ app: SignedApp) -> Bool { app.downloadUrl != nil && !isInstalled(app) }
-
-    // MARK: - Vòng cập nhật
+    // MARK: - Cập nhật
 
     func startPolling() {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
-            await self?.identifyDevice()
             while !Task.isCancelled {
                 await self?.refresh()
-                await self?.autoInstallIfNeeded()
-                let busy = self?.status?.busy == true || self?.apps.contains { $0.progress != nil } == true
-                    || self?.tasks.isEmpty == false
+                let busy = self?.status?.busy == true || self?.tasks.isEmpty == false
+                    || self?.apps.contains { $0.progress != nil || $0.installing } == true
                 try? await Task.sleep(nanoseconds: (busy ? 2 : 15) * 1_000_000_000)
             }
         }
@@ -78,37 +58,13 @@ final class SignerStore: ObservableObject {
         }
     }
 
-    /// Đọc UDID + tên máy qua lockdown (cần file ghép đôi + LocalDevVPN), báo cho server.
-    func identifyDevice() async {
-        guard DeviceInstaller.hasPairing else { deviceReachable = nil; return }
-        if let udid = DeviceInstaller.pairingUDID, deviceUDID.isEmpty { deviceUDID = udid }
-        do {
-            let info = try await installer.deviceInfo()
-            deviceUDID = info.udid
-            deviceName = info.name
-            deviceReachable = true
-            _ = try? await api.call("/api/devices/register")
-        } catch {
-            deviceReachable = false
-        }
-    }
-
-    func checkDevice() async {
-        guard DeviceInstaller.hasPairing else { deviceReachable = nil; return }
-        let ok = await installer.ping()
-        deviceReachable = ok
-        if ok { await identifyDevice() }
-    }
-
-    // MARK: - Tác vụ
+    // MARK: - Tác vụ & thông báo
 
     private func setTask(_ t: LocalTask) {
         if let i = tasks.firstIndex(where: { $0.id == t.id }) { tasks[i] = t } else { tasks.append(t) }
     }
 
-    private func endTask(_ id: String) {
-        withAnimation { tasks.removeAll { $0.id == id } }
-    }
+    private func endTask(_ id: String) { withAnimation { tasks.removeAll { $0.id == id } } }
 
     func show(_ text: String) {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { toast = text }
@@ -118,7 +74,14 @@ final class SignerStore: ObservableObject {
         }
     }
 
-    // MARK: - Tải lên
+    private func send(_ path: String, method: String = "POST", ok: String) {
+        Task {
+            do { try await api.call(path, method: method); show(ok); await refresh() }
+            catch { show("Lỗi: \(error.localizedDescription)") }
+        }
+    }
+
+    // MARK: - Hành động
 
     func upload(_ url: URL, accountId: String) {
         let access = url.startAccessingSecurityScopedResource()
@@ -141,7 +104,7 @@ final class SignerStore: ObservableObject {
                     Task { @MainActor in self?.setTask(LocalTask(id: id, name: name, stage: "Đang tải lên", fraction: p)) }
                 }
                 endTask(id)
-                show("Đã tải lên \(name) – server đang ký")
+                show("Đã tải lên \(name) – Dell đang ký rồi tự cài")
                 await refresh()
             } catch {
                 endTask(id)
@@ -150,103 +113,13 @@ final class SignerStore: ObservableObject {
         }
     }
 
-    // MARK: - Cài vào máy
+    func install(_ app: SignedApp) { send("/api/apps/\(app.id)/install", ok: "Dell đang cài \(app.displayName)…") }
+    func renew(_ app: SignedApp) { send("/api/apps/\(app.id)/renew", ok: "Đang ký lại \(app.displayName)…") }
+    func renewAll() { send("/api/renew-all", ok: "Đang kiểm tra & gia hạn…") }
+    func remove(_ app: SignedApp) { send("/api/apps/\(app.id)", method: "DELETE", ok: "Đã xoá \(app.displayName)") }
+    func logout(_ acc: Account) { send("/api/accounts/\(acc.id)", method: "DELETE", ok: "Đã đăng xuất \(acc.appleId ?? "")") }
 
-    func install(_ app: SignedApp) {
-        Task { await installNow(app) }
-    }
-
-    private func installNow(_ app: SignedApp) async {
-        guard let dl = app.downloadUrl else { return }
-        guard DeviceInstaller.hasPairing else { show("Chưa có file ghép đôi – nạp trong Cài đặt"); return }
-        guard !installing else { return }
-        installing = true
-        defer { installing = false }
-        setTask(LocalTask(id: app.id, name: app.displayName, stage: "Đang tải về", fraction: 0, iconApp: app))
-        do {
-            let file = try await api.download(dl) { [weak self] p in
-                Task { @MainActor in
-                    self?.setTask(LocalTask(id: app.id, name: app.displayName, stage: "Đang tải về", fraction: p, iconApp: app))
-                }
-            }
-            defer { try? FileManager.default.removeItem(at: file) }
-            if app.isSelf {
-                // Cài chính Home Signer: iOS sẽ đóng app khi cài xong -> ghi nhận trước
-                var m = installed; m[app.id] = app.signedAt; installed = m
-            }
-            try await installer.install(ipa: file) { [weak self] stage, p in
-                Task { @MainActor in
-                    self?.setTask(LocalTask(id: app.id, name: app.displayName, stage: stage, fraction: p, iconApp: app))
-                }
-            }
-            var m = installed; m[app.id] = app.signedAt; installed = m
-            endTask(app.id)
-            show("Đã cài \(app.displayName)")
-        } catch {
-            if app.isSelf { var m = installed; m[app.id] = nil; installed = m }
-            endTask(app.id)
-            show("Cài \(app.displayName) lỗi: \(error.localizedDescription)")
-        }
-    }
-
-    /// Tự cài các bản ký mới (Home Signer cài sau cùng vì iOS sẽ đóng app).
-    func autoInstallIfNeeded() async {
-        guard autoInstall, DeviceInstaller.hasPairing, !installing else { return }
-        let pending = apps.filter { needsInstall($0) && $0.progress == nil }
-            .sorted { ($0.isSelf ? 1 : 0) < ($1.isSelf ? 1 : 0) }
-        guard let next = pending.first else { return }
-        guard await installer.ping() else { deviceReachable = false; return }
-        deviceReachable = true
-        await installNow(next)
-    }
-
-    // MARK: - Ký lại / xoá
-
-    func renew(_ app: SignedApp) {
-        Task {
-            do { try await api.call("/api/apps/\(app.id)/renew"); show("Đang ký lại \(app.displayName)…"); await refresh() }
-            catch { show("Lỗi: \(error.localizedDescription)") }
-        }
-    }
-
-    func renewAll() {
-        Task {
-            do { try await api.call("/api/renew-all"); show("Đang kiểm tra & gia hạn…"); await refresh() }
-            catch { show("Lỗi: \(error.localizedDescription)") }
-        }
-    }
-
-    /// Xoá trên server và gỡ luôn khỏi iPhone.
-    func remove(_ app: SignedApp) {
-        Task {
-            do {
-                try await api.call("/api/apps/\(app.id)", method: "DELETE")
-                var m = installed; m[app.id] = nil; installed = m
-                if let bid = app.signedBundleId, DeviceInstaller.hasPairing {
-                    setTask(LocalTask(id: app.id, name: app.displayName, stage: "Đang gỡ khỏi máy", fraction: nil, iconApp: app))
-                    do { try await installer.uninstall(bundleId: bid); show("Đã xoá \(app.displayName)") }
-                    catch { show("Đã xoá trên server, gỡ khỏi máy lỗi: \(error.localizedDescription)") }
-                    endTask(app.id)
-                } else {
-                    show("Đã xoá \(app.displayName) trên server")
-                }
-                await refresh()
-            } catch {
-                show("Lỗi: \(error.localizedDescription)")
-            }
-        }
-    }
-
-    // MARK: - Tài khoản
-
-    func logout(_ acc: Account) {
-        Task {
-            do { try await api.call("/api/accounts/\(acc.id)", method: "DELETE"); show("Đã đăng xuất \(acc.appleId ?? "")"); await refresh() }
-            catch { show("Lỗi: \(error.localizedDescription)") }
-        }
-    }
-
-    // MARK: - Nhắc hạn
+    // MARK: - Nhắc hạn (chỉ khi bản mới chưa được Dell cài)
 
     func requestNotifications() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
@@ -261,7 +134,7 @@ final class SignerStore: ObservableObject {
             guard fire > Date() else { continue }
             let content = UNMutableNotificationContent()
             content.title = "\(app.displayName) sắp hết hạn"
-            content.body = "Mở Home Signer (bật LocalDevVPN) để cài bản đã gia hạn."
+            content.body = "Về Wi-Fi nhà để Dell tự cài bản đã gia hạn."
             content.sound = .default
             let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
             center.add(UNNotificationRequest(identifier: "expiry-\(app.id)", content: content,
@@ -269,23 +142,19 @@ final class SignerStore: ObservableObject {
         }
     }
 
-    // MARK: - Chạy nền
+    // MARK: - Chạy nền: chỉ làm mới để cập nhật lịch nhắc
 
     static let refreshTaskID = "com.homesigner.app.refresh"
 
     nonisolated static func scheduleBackgroundRefresh() {
         let req = BGAppRefreshTaskRequest(identifier: refreshTaskID)
-        req.earliestBeginDate = Date(timeIntervalSinceNow: 3 * 3600)
+        req.earliestBeginDate = Date(timeIntervalSinceNow: 6 * 3600)
         try? BGTaskScheduler.shared.submit(req)
     }
 
     func handleBackgroundRefresh(_ task: BGAppRefreshTask) {
         Self.scheduleBackgroundRefresh()
-        let work = Task {
-            await refresh()
-            await autoInstallIfNeeded()
-            task.setTaskCompleted(success: true)
-        }
+        let work = Task { await refresh(); task.setTaskCompleted(success: true) }
         task.expirationHandler = { work.cancel() }
     }
 }

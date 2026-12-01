@@ -2,14 +2,13 @@ import SwiftUI
 import UIKit
 
 enum Tab: Int, CaseIterable, Identifiable {
-    case home, apps, accounts, settings
+    case home, apps, settings
     var id: Int { rawValue }
 
     var icon: String {
         switch self {
         case .home: return "house"
         case .apps: return "square.stack.3d.up"
-        case .accounts: return "person.crop.circle"
         case .settings: return "gearshape"
         }
     }
@@ -18,7 +17,6 @@ enum Tab: Int, CaseIterable, Identifiable {
         switch self {
         case .home: return "Trang chủ"
         case .apps: return "Ứng dụng"
-        case .accounts: return "Tài khoản"
         case .settings: return "Cài đặt"
         }
     }

@@ -25,7 +25,8 @@ struct HomeScreen: View {
     private var activeTasks: [LocalTask] {
         var list = store.tasks
         for app in store.apps {
-            if let p = app.progress, !list.contains(where: { $0.id == app.id }) {
+            if let p = app.progress ?? (app.installing ? ServerProgress(stage: "Đang cài vào iPhone", percent: nil) : nil),
+               !list.contains(where: { $0.id == app.id }) {
                 list.append(LocalTask(id: app.id, name: app.displayName, stage: p.stage,
                                       fraction: p.percent.map { $0 / 100 }, iconApp: app))
             }
@@ -37,27 +38,18 @@ struct HomeScreen: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
                 statusLine(ok: store.isConnected,
-                           title: store.isConnected ? "Đã kết nối server" : "Chưa kết nối được server",
+                           title: store.isConnected ? "Đã kết nối Dell" : "Chưa kết nối được Dell",
                            detail: store.connectionError ?? store.serverURL)
-                Divider().opacity(0.4)
-                statusLine(ok: store.deviceReachable == true, title: deviceTitle, detail: deviceDetail)
+                if store.isConnected {
+                    Divider().opacity(0.4)
+                    statusLine(ok: store.pairedDevice != nil,
+                               title: store.pairedDevice != nil ? "Dell tự cài app vào iPhone" : "iPhone chưa ghép đôi với Dell",
+                               detail: store.pairedDevice != nil
+                                   ? "Qua Wi-Fi nhà · \(store.status?.clientIps.first ?? "")"
+                                   : "Cắm cáp iPhone vào Dell rồi bấm Ghép đôi trên web")
+                }
             }
         }
-    }
-
-    private var deviceTitle: String {
-        if !DeviceInstaller.hasPairing { return "Chưa có file ghép đôi" }
-        switch store.deviceReachable {
-        case .some(true): return "Sẵn sàng cài app"
-        case .some(false): return "Chưa kết nối được máy"
-        case .none: return "Đang kiểm tra máy…"
-        }
-    }
-
-    private var deviceDetail: String {
-        if !DeviceInstaller.hasPairing { return "Vào Cài đặt để nạp file ghép đôi" }
-        if store.deviceReachable == false { return "Bật LocalDevVPN rồi kéo xuống để thử lại" }
-        return store.deviceName
     }
 
     private func statusLine(ok: Bool, title: String, detail: String) -> some View {
@@ -201,7 +193,7 @@ struct AppsScreen: View {
                     VStack(spacing: 10) {
                         Image(systemName: "shippingbox").font(.system(size: 36)).foregroundStyle(.secondary)
                         Text("Chưa có app nào").font(.headline)
-                        Text(store.accounts.isEmpty ? "Đăng nhập tài khoản iCloud ở tab Tài khoản trước."
+                        Text(store.accounts.isEmpty ? "Đăng nhập tài khoản iCloud trong Cài đặt trước."
                                                     : "Bấm + để chọn file .ipa.")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
@@ -233,7 +225,7 @@ struct AppsScreen: View {
             } label: { PlusButtonLabel() }
         } else {
             Button {
-                guard let acc = store.accounts.first else { store.show("Đăng nhập iCloud ở tab Tài khoản trước"); return }
+                guard let acc = store.accounts.first else { store.show("Đăng nhập iCloud trong Cài đặt trước"); return }
                 uploadAccount = acc.id
                 picking = true
             } label: { PlusButtonLabel() }
@@ -255,12 +247,12 @@ struct AppsScreen: View {
                 }
                 ExpiryBar(fraction: app.lifeFraction)
                 Text(app.expiryText).font(.caption).foregroundStyle(.secondary)
-                if let err = app.error {
+                if let err = app.error ?? app.installError {
                     Text(err).font(.caption).foregroundStyle(.red).lineLimit(3)
                 }
                 HStack(spacing: 8) {
                     actionButton("Cài", "arrow.down.app.fill", prominent: store.needsInstall(app)) { store.install(app) }
-                        .disabled(app.downloadUrl == nil || store.tasks.contains { $0.id == app.id })
+                        .disabled(app.signedAt == nil || app.installing || app.progress != nil)
                     actionButton("Ký lại", "signature") { store.renew(app) }
                     Spacer()
                     Button(role: .destructive) { confirmDelete = app } label: {
@@ -287,47 +279,40 @@ struct AppsScreen: View {
     }
 }
 
-// MARK: - Tài khoản iCloud
+// MARK: - Tài khoản iCloud (mục trong Cài đặt)
 
-struct AccountsScreen: View {
+struct AccountsSection: View {
     @EnvironmentObject var store: SignerStore
     @State private var showLogin = false
     @State private var confirmLogout: Account?
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Text("Tài khoản").font(.largeTitle.weight(.bold))
-                Spacer()
-                Button { showLogin = true } label: { PlusButtonLabel() }
-            }
-            .padding(.top, 8)
-
-            if store.accounts.isEmpty {
-                GlassCard {
-                    VStack(spacing: 10) {
-                        Image(systemName: "person.crop.circle.badge.plus").font(.system(size: 38)).foregroundStyle(.secondary)
-                        Text("Chưa có tài khoản").font(.headline)
-                        Text("Đăng nhập Apple ID (nên dùng ID phụ) để server ký app cho iPhone này.")
-                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        Button("Đăng nhập iCloud") { showLogin = true }
-                            .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Tài khoản iCloud").font(.headline)
+                    Spacer()
+                    Button { showLogin = true } label: {
+                        Label("Thêm", systemImage: "plus").font(.subheadline.weight(.semibold))
                     }
-                    .frame(maxWidth: .infinity).padding(.vertical, 18)
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule)
                 }
-            }
-            ForEach(store.accounts) { acc in
-                GlassCard {
-                    HStack(spacing: 12) {
-                        Image(systemName: "person.crop.circle.fill").font(.system(size: 34)).foregroundStyle(Color.accentColor)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(acc.appleId ?? acc.id).font(.headline).lineLimit(1)
-                            Text("Team \(acc.teamId ?? "?") · \(acc.apps)/\(store.status?.maxAppsPerAccount ?? 3) app")
-                                .font(.caption).foregroundStyle(.secondary)
+                if store.accounts.isEmpty {
+                    Text("Chưa có tài khoản. Đăng nhập Apple ID (nên dùng ID phụ) để Dell ký app.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                ForEach(store.accounts) { acc in
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.crop.circle.fill").font(.system(size: 28)).foregroundStyle(Color.accentColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(acc.appleId ?? acc.id).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            Text("\(acc.apps)/\(store.status?.maxAppsPerAccount ?? 3) app").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("Đăng xuất", role: .destructive) { confirmLogout = acc }
-                            .buttonStyle(.bordered).buttonBorderShape(.capsule).font(.subheadline)
+                        Button(role: .destructive) { confirmLogout = acc } label: {
+                            Image(systemName: "rectangle.portrait.and.arrow.right").frame(width: 34, height: 34)
+                        }
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule)
                     }
                 }
             }
@@ -445,20 +430,19 @@ struct SettingsScreen: View {
     @EnvironmentObject var store: SignerStore
     @State private var url = ""
     @State private var pass = ""
-    @State private var importing = false
-    @State private var checking = false
-    @State private var hasPairing = DeviceInstaller.hasPairing
 
     var body: some View {
         VStack(spacing: 14) {
             Text("Cài đặt").font(.largeTitle.weight(.bold))
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
 
+            AccountsSection()
+
             GlassCard {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Server").font(.headline)
-                    field("Địa chỉ", text: $url, placeholder: "https://sign.tenmien.com", keyboard: .URL)
-                    field("Mật khẩu web (khi dùng Cloudflare)", text: $pass, placeholder: "Để trống trong mạng nhà", secure: true)
+                    Text("Server Dell").font(.headline)
+                    field("Địa chỉ", text: $url, placeholder: "https://192.168.1.252:8443", keyboard: .URL)
+                    field("Mật khẩu web (nếu có)", text: $pass, placeholder: "Để trống trong mạng nhà", secure: true)
                     Button {
                         store.serverURL = url
                         store.webPassword = pass
@@ -472,58 +456,26 @@ struct SettingsScreen: View {
             }
 
             GlassCard {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Cài app trên máy").font(.headline)
-                    HStack {
-                        Image(systemName: hasPairing ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(hasPairing ? Color.green : Color.orange)
-                        Text(hasPairing ? "Đã có file ghép đôi" : "Chưa có file ghép đôi")
-                        Spacer()
-                        Button(hasPairing ? "Thay" : "Nạp file") { importing = true }
-                            .buttonStyle(.bordered).buttonBorderShape(.capsule)
-                    }
-                    if !store.deviceUDID.isEmpty {
-                        Text("\(store.deviceName) · \(store.deviceUDID)").font(.caption.monospaced()).foregroundStyle(.secondary)
-                            .lineLimit(1).minimumScaleFactor(0.7)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("iPhone").font(.headline)
+                    if let d = store.pairedDevice {
+                        Label("\(d.name ?? "iPhone") · đã ghép đôi với Dell", systemImage: "checkmark.seal.fill")
+                            .font(.subheadline).foregroundStyle(.green)
+                    } else {
+                        Label("Chưa ghép đôi – cắm cáp vào Dell rồi bấm Ghép đôi trên web", systemImage: "cable.connector")
+                            .font(.subheadline).foregroundStyle(.orange)
                     }
                     HStack {
-                        Circle().fill(store.deviceReachable == true ? Color.green : Color.orange).frame(width: 9, height: 9)
-                        Text(store.deviceReachable == true ? "Kết nối máy OK" : "Cần bật LocalDevVPN")
-                            .font(.subheadline)
+                        Text("Phiên bản").foregroundStyle(.secondary)
                         Spacer()
-                        Button {
-                            checking = true
-                            Task { await store.checkDevice(); checking = false }
-                        } label: {
-                            if checking { ProgressView() } else { Text("Kiểm tra") }
-                        }
-                        .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                        Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
+                            .foregroundStyle(.secondary)
                     }
-                    Toggle("Tự cài bản gia hạn", isOn: $store.autoInstall)
-                }
-            }
-
-            GlassCard {
-                HStack {
-                    Text("Phiên bản")
-                    Spacer()
-                    Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
-                        .foregroundStyle(.secondary)
+                    .font(.subheadline)
                 }
             }
         }
-        .onAppear { url = store.serverURL; pass = store.webPassword; hasPairing = DeviceInstaller.hasPairing }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.propertyList, .data, .item]) { result in
-            guard case .success(let u) = result else { return }
-            do {
-                try DeviceInstaller.importPairing(from: u)
-                hasPairing = true
-                store.show("Đã nạp file ghép đôi")
-                Task { await store.identifyDevice(); await store.refresh() }
-            } catch {
-                store.show(error.localizedDescription)
-            }
-        }
+        .onAppear { url = store.serverURL; pass = store.webPassword }
     }
 
     private func field(_ title: String, text: Binding<String>, placeholder: String,

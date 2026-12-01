@@ -24,11 +24,6 @@ struct HomeSignerApp: App {
                     let ext = url.pathExtension.lowercased()
                     if ext == "ipa", let acc = store.accounts.first(where: { $0.id == store.selectedAccount }) ?? store.accounts.first {
                         store.upload(url, accountId: acc.id)
-                    } else if ext == "plist" || ext == "mobiledevicepairing" {
-                        if (try? DeviceInstaller.importPairing(from: url)) != nil {
-                            store.show("Đã nạp file ghép đôi")
-                            Task { await store.identifyDevice() }
-                        }
                     }
                 }
                 .onAppear { store.requestNotifications(); AppDelegateBridge.store = store }
@@ -55,7 +50,6 @@ struct RootView: View {
                         switch tab {
                         case .home: HomeScreen()
                         case .apps: AppsScreen()
-                        case .accounts: AccountsScreen()
                         case .settings: SettingsScreen()
                         }
                     }

@@ -6,6 +6,16 @@ struct ServerStatus: Decodable {
     var busy: Bool
     var message: String
     var maxAppsPerAccount: Int
+    var devices: [Device]
+    var clientIps: [String]
+}
+
+struct Device: Decodable, Identifiable, Hashable {
+    var udid: String
+    var name: String?
+    var product: String?
+    var paired: Bool
+    var id: String { udid }
 }
 
 struct Account: Decodable, Identifiable, Hashable {
@@ -34,6 +44,10 @@ struct SignedApp: Decodable, Identifiable, Hashable {
     var iconUrl: String?
     var downloadUrl: String?
     var progress: ServerProgress?
+    var installed: Bool
+    var installing: Bool
+    var installedVia: String?
+    var installError: String?
 
     var displayName: String { name ?? bundleId ?? id }
     var isSelf: Bool { bundleId == "com.homesigner.app" }
