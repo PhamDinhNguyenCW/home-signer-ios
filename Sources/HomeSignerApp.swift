@@ -1,3 +1,4 @@
+import BackgroundTasks
 import SwiftUI
 
 @main
@@ -5,18 +6,35 @@ struct HomeSignerApp: App {
     @StateObject private var store = SignerStore()
     @Environment(\.scenePhase) private var phase
 
+    init() {
+        // Chạy nền định kỳ: kiểm tra bản gia hạn và tự cài (nếu LocalDevVPN đang bật)
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: SignerStore.refreshTaskID, using: nil) { task in
+            guard let task = task as? BGAppRefreshTask else { return }
+            Task { @MainActor in AppDelegateBridge.store?.handleBackgroundRefresh(task) }
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(store)
                 // "Mở bằng Home Signer" một file .ipa từ app khác
                 .onOpenURL { url in
-                    if url.isFileURL, url.pathExtension.lowercased() == "ipa" { store.upload(url) }
+                    guard url.isFileURL else { return }
+                    let ext = url.pathExtension.lowercased()
+                    if ext == "ipa", let acc = store.accounts.first(where: { $0.id == store.selectedAccount }) ?? store.accounts.first {
+                        store.upload(url, accountId: acc.id)
+                    } else if ext == "plist" || ext == "mobiledevicepairing" {
+                        if (try? DeviceInstaller.importPairing(from: url)) != nil {
+                            store.show("Đã nạp file ghép đôi")
+                            Task { await store.identifyDevice() }
+                        }
+                    }
                 }
-                .onAppear { store.requestNotifications() }
+                .onAppear { store.requestNotifications(); AppDelegateBridge.store = store }
         }
         .onChange(of: phase) { p in
-            if p == .active { store.startPolling() } else { store.stopPolling() }
+            if p == .active { store.startPolling() } else { store.stopPolling(); SignerStore.scheduleBackgroundRefresh() }
         }
     }
 }
@@ -37,7 +55,7 @@ struct RootView: View {
                         switch tab {
                         case .home: HomeScreen()
                         case .apps: AppsScreen()
-                        case .add: AddScreen()
+                        case .accounts: AccountsScreen()
                         case .settings: SettingsScreen()
                         }
                     }
@@ -65,4 +83,9 @@ struct RootView: View {
             .animation(.easeInOut(duration: 0.2), value: tab)
         }
     }
+}
+
+@MainActor
+enum AppDelegateBridge {
+    static weak var store: SignerStore?
 }

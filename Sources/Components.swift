@@ -37,20 +37,21 @@ struct AppBackground: View {
 }
 
 struct StatusChip: View {
+    @EnvironmentObject var store: SignerStore
     let app: SignedApp
 
     var body: some View {
         let (text, color, icon): (String, Color, String) = {
-            switch app.state {
-            case .unsigned: return ("Đang chờ ký", .orange, "clock")
-            case .installing: return ("Đang cài", .blue, "arrow.down.circle")
-            case .installed: return ("Đã cài", .green, "checkmark.circle.fill")
-            case .pending: return ("Chờ cài", .orange, "wifi.exclamationmark")
-            case .failed: return ("Lỗi", .red, "exclamationmark.triangle.fill")
-            }
+            if let p = app.progress { return (p.stage, .blue, "gearshape.2") }
+            if store.tasks.contains(where: { $0.id == app.id }) { return ("Đang cài", .blue, "arrow.down.circle") }
+            if app.error != nil { return ("Lỗi", .red, "exclamationmark.triangle.fill") }
+            if app.signedAt == nil { return ("Chờ ký", .orange, "clock") }
+            if store.isInstalled(app) { return ("Đã cài", .green, "checkmark.circle.fill") }
+            return ("Chờ cài", .orange, "arrow.down.app")
         }()
         Label(text, systemImage: icon)
             .font(.caption.weight(.semibold))
+            .lineLimit(1)
             .padding(.horizontal, 10).padding(.vertical, 5)
             .foregroundStyle(color)
             .background(Capsule().fill(color.opacity(0.14)))

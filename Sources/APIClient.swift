@@ -1,114 +1,177 @@
 import Foundation
 
 enum APIError: LocalizedError {
-    case badURL, http(Int, String), noFile
+    case badURL, http(Int, String), noFile, server(String)
     var errorDescription: String? {
         switch self {
         case .badURL: return "Địa chỉ server không hợp lệ"
         case .http(let code, let body): return "Server trả lỗi \(code): \(body.prefix(200))"
         case .noFile: return "Không đọc được file"
+        case .server(let m): return m
         }
     }
 }
 
-/// Gọi API của server Home Signer trên Dell.
-final class APIClient: NSObject, URLSessionTaskDelegate {
+/// Gọi API của server Home Signer (VPS/Dell).
+final class APIClient: NSObject, URLSessionDownloadDelegate {
     var baseURL: String
     var password: String
+    var deviceUDID: String
+    var deviceName: String
 
-    init(baseURL: String, password: String) {
+    init(baseURL: String, password: String, deviceUDID: String, deviceName: String) {
         self.baseURL = baseURL
         self.password = password
+        self.deviceUDID = deviceUDID
+        self.deviceName = deviceName
     }
 
     private lazy var session: URLSession = {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 30
-        cfg.timeoutIntervalForResource = 60 * 30
-        cfg.waitsForConnectivity = false
+        cfg.timeoutIntervalForRequest = 60
+        cfg.timeoutIntervalForResource = 60 * 60
         return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     }()
 
-    private var progressHandlers: [Int: (Double) -> Void] = [:]
-    private let lock = NSLock()
+    func url(_ path: String) -> URL? {
+        let base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return URL(string: base + path)
+    }
 
-    private func request(_ path: String, method: String = "GET") throws -> URLRequest {
-        let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: trimmed + path) else { throw APIError.badURL }
-        var r = URLRequest(url: url)
+    private func request(_ path: String, method: String = "GET", json: [String: Any]? = nil) throws -> URLRequest {
+        guard let u = url(path) else { throw APIError.badURL }
+        var r = URLRequest(url: u)
         r.httpMethod = method
-        r.setValue("HomeSigner-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        r.setValue("HomeSigner-iOS/2.0", forHTTPHeaderField: "User-Agent")
         if !password.isEmpty { r.setValue(password, forHTTPHeaderField: "X-HS-Password") }
+        if !deviceUDID.isEmpty { r.setValue(deviceUDID, forHTTPHeaderField: "X-HS-Device") }
+        r.setValue(deviceName.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "iPhone",
+                   forHTTPHeaderField: "X-HS-Device-Name")
+        if let json {
+            r.httpBody = try JSONSerialization.data(withJSONObject: json)
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         return r
     }
 
-    private func check(_ data: Data, _ resp: URLResponse) throws {
-        guard let http = resp as? HTTPURLResponse else { return }
-        if !(200..<300).contains(http.statusCode) {
+    private func send(_ r: URLRequest) async throws -> [String: Any] {
+        let (data, resp) = try await session.data(for: r)
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            if let e = obj["error"] as? String { throw APIError.server(e) }
             throw APIError.http(http.statusCode, String(decoding: data, as: UTF8.self))
         }
+        if obj["ok"] as? Bool == false, let e = obj["error"] as? String { throw APIError.server(e) }
+        return obj
     }
 
     func status() async throws -> ServerStatus {
         let (data, resp) = try await session.data(for: try request("/api/status"))
-        try check(data, resp)
+        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw APIError.http(http.statusCode, String(decoding: data, as: UTF8.self))
+        }
         return try JSONDecoder().decode(ServerStatus.self, from: data)
     }
 
-    func post(_ path: String) async throws {
-        let (data, resp) = try await session.data(for: try request(path, method: "POST"))
-        try check(data, resp)
+    @discardableResult
+    func call(_ path: String, method: String = "POST", json: [String: Any]? = nil) async throws -> [String: Any] {
+        try await send(try request(path, method: method, json: json))
     }
 
-    func delete(_ path: String) async throws {
-        let (data, resp) = try await session.data(for: try request(path, method: "DELETE"))
-        try check(data, resp)
-    }
+    // MARK: - Tải lên chia khúc (Cloudflare giới hạn 100 MB/request)
 
-    /// Tải IPA lên bằng multipart, ghi body ra file tạm để không nạp cả file vào RAM.
-    func upload(ipa: URL, progress: @escaping (Double) -> Void) async throws {
-        let boundary = "HS-\(UUID().uuidString)"
-        let body = FileManager.default.temporaryDirectory.appendingPathComponent("upload-\(UUID().uuidString).bin")
-        FileManager.default.createFile(atPath: body.path, contents: nil)
-        defer { try? FileManager.default.removeItem(at: body) }
-
-        guard let out = try? FileHandle(forWritingTo: body), let input = try? FileHandle(forReadingFrom: ipa) else {
-            throw APIError.noFile
-        }
-        let name = ipa.lastPathComponent.replacingOccurrences(of: "\"", with: "")
-        out.write("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(name)\"\r\nContent-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
-        while true {
-            let chunk = input.readData(ofLength: 4 * 1024 * 1024)
+    func upload(ipa: URL, accountId: String, progress: @escaping (Double) -> Void) async throws {
+        let total = (try FileManager.default.attributesOfItem(atPath: ipa.path)[.size] as? NSNumber)?.intValue ?? 0
+        let initResp = try await call("/api/uploads", json: ["filename": ipa.lastPathComponent, "size": total,
+                                                              "accountId": accountId])
+        guard let upId = initResp["uploadId"] as? String else { throw APIError.server("Server không tạo được phiên tải lên") }
+        let chunkSize = (initResp["chunkSize"] as? Int) ?? 50 * 1024 * 1024
+        guard let fh = try? FileHandle(forReadingFrom: ipa) else { throw APIError.noFile }
+        defer { try? fh.close() }
+        var offset = 0
+        while offset < total {
+            let chunk = fh.readData(ofLength: chunkSize)
             if chunk.isEmpty { break }
-            out.write(chunk)
-        }
-        out.write("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
-        try? input.close()
-        try? out.close()
-
-        var r = try request("/api/apps", method: "POST")
-        r.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        r.timeoutInterval = 60 * 30
-
-        let (data, resp): (Data, URLResponse) = try await withCheckedThrowingContinuation { cont in
-            let task = session.uploadTask(with: r, fromFile: body) { data, resp, err in
-                if let err { cont.resume(throwing: err) } else { cont.resume(returning: (data ?? Data(), resp!)) }
+            var r = try request("/api/uploads/\(upId)?offset=\(offset)", method: "PUT")
+            r.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            let base = offset
+            _ = try await uploadChunk(r, data: chunk) { sent in
+                progress(Double(base + sent) / Double(max(total, 1)))
             }
-            lock.lock(); progressHandlers[task.taskIdentifier] = progress; lock.unlock()
+            offset += chunk.count
+        }
+        progress(1)
+        try await call("/api/uploads/\(upId)/finish")
+    }
+
+    private var uploadHandlers: [Int: (Int) -> Void] = [:]
+    private var downloadHandlers: [Int: (Double) -> Void] = [:]
+    private var downloadConts: [Int: CheckedContinuation<URL, Error>] = [:]
+    private let lock = NSLock()
+
+    private func uploadChunk(_ r: URLRequest, data: Data, progress: @escaping (Int) -> Void) async throws -> Data {
+        try await withCheckedThrowingContinuation { cont in
+            let task = session.uploadTask(with: r, from: data) { body, resp, err in
+                if let err { cont.resume(throwing: err); return }
+                if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                    cont.resume(throwing: APIError.http(http.statusCode, String(decoding: body ?? Data(), as: UTF8.self)))
+                    return
+                }
+                cont.resume(returning: body ?? Data())
+            }
+            lock.lock(); uploadHandlers[task.taskIdentifier] = progress; lock.unlock()
             task.resume()
         }
-        try check(data, resp)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
                     totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-        guard totalBytesExpectedToSend > 0 else { return }
-        lock.lock(); let h = progressHandlers[task.taskIdentifier]; lock.unlock()
-        let p = Double(totalBytesSent) / Double(totalBytesExpectedToSend)
-        DispatchQueue.main.async { h?(p) }
+        lock.lock(); let h = uploadHandlers[task.taskIdentifier]; lock.unlock()
+        h?(Int(totalBytesSent))
+    }
+
+    // MARK: - Tải bản đã ký về
+
+    func download(_ path: String, progress: @escaping (Double) -> Void) async throws -> URL {
+        let r = try request(path)
+        return try await withCheckedThrowingContinuation { cont in
+            let task = session.downloadTask(with: r)
+            lock.lock()
+            downloadHandlers[task.taskIdentifier] = progress
+            downloadConts[task.taskIdentifier] = cont
+            lock.unlock()
+            task.resume()
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        guard totalBytesExpectedToWrite > 0 else { return }
+        lock.lock(); let h = downloadHandlers[downloadTask.taskIdentifier]; lock.unlock()
+        h?(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        lock.lock(); let cont = downloadConts.removeValue(forKey: downloadTask.taskIdentifier); lock.unlock()
+        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            cont?.resume(throwing: APIError.http(http.statusCode, "Tải bản đã ký thất bại"))
+            return
+        }
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("dl-\(UUID().uuidString).ipa")
+        do {
+            try FileManager.default.moveItem(at: location, to: dest)
+            cont?.resume(returning: dest)
+        } catch {
+            cont?.resume(throwing: error)
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        lock.lock(); progressHandlers[task.taskIdentifier] = nil; lock.unlock()
+        lock.lock()
+        uploadHandlers[task.taskIdentifier] = nil
+        downloadHandlers[task.taskIdentifier] = nil
+        let cont = downloadConts.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+        if let error { cont?.resume(throwing: error) }
     }
 }

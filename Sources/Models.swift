@@ -1,39 +1,45 @@
 import Foundation
 
 struct ServerStatus: Decodable {
-    var appleId: String?
-    var teamId: String?
+    var accounts: [Account]
+    var apps: [SignedApp]
     var busy: Bool
     var message: String
-    var lastError: String?
-    var apps: [SignedApp]
-    var devices: [Device]
-    var clientIps: [String]
-    var maxApps: Int
+    var maxAppsPerAccount: Int
+}
+
+struct Account: Decodable, Identifiable, Hashable {
+    var id: String
+    var appleId: String?
+    var teamId: String?
+    var apps: Int
+}
+
+struct ServerProgress: Decodable, Hashable {
+    var stage: String
+    var percent: Double?
 }
 
 struct SignedApp: Decodable, Identifiable, Hashable {
     var id: String
+    var accountId: String?
     var name: String?
     var version: String?
     var bundleId: String?
+    var signedBundleId: String?
     var expires: String?
     var signedAt: String?
     var error: String?
-    var installed: Bool
-    var installedVia: String?
-    var installError: String?
-    var installing: Bool
+    var size: Int?
     var iconUrl: String?
+    var downloadUrl: String?
+    var progress: ServerProgress?
 
     var displayName: String { name ?? bundleId ?? id }
-
+    var isSelf: Bool { bundleId == "com.homesigner.app" }
     var expiryDate: Date? { expires.flatMap(ISO8601Flexible.parse) }
-
-    /// Số giờ còn lại trước khi hết hạn (âm = đã hết hạn).
     var hoursLeft: Double? { expiryDate.map { $0.timeIntervalSinceNow / 3600 } }
 
-    /// 0…1 cho thanh tiến trình (7 ngày = đầy).
     var lifeFraction: Double {
         guard let h = hoursLeft else { return 0 }
         return min(max(h / (7 * 24), 0), 1)
@@ -45,25 +51,15 @@ struct SignedApp: Decodable, Identifiable, Hashable {
         let d = Int(h) / 24, hr = Int(h) % 24
         return d > 0 ? "Còn \(d) ngày \(hr) giờ" : "Còn \(hr) giờ"
     }
-
-    enum State { case unsigned, installing, installed, pending, failed }
-
-    var state: State {
-        if signedAt == nil { return error == nil ? .unsigned : .failed }
-        if installing { return .installing }
-        if installed { return .installed }
-        if installError != nil || error != nil { return .failed }
-        return .pending
-    }
 }
 
-struct Device: Decodable, Identifiable, Hashable {
-    var udid: String
-    var name: String?
-    var product: String?
-    var version: String?
-    var paired: Bool
-    var id: String { udid }
+/// Một việc đang chạy trên máy (tải lên, chờ ký, tải về, cài, gỡ).
+struct LocalTask: Identifiable, Equatable {
+    var id: String          // appId, hoặc "upload-<tên>"
+    var name: String
+    var stage: String
+    var fraction: Double?   // nil = không xác định
+    var iconApp: SignedApp?
 }
 
 enum ISO8601Flexible {

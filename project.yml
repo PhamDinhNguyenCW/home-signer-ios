@@ -2,7 +2,7 @@ name: HomeSigner
 options:
   bundleIdPrefix: com.homesigner
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.0"
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -15,6 +15,15 @@ targets:
     sources:
       - path: Sources
       - path: Resources
+    dependencies:
+      # Thư viện idevice (Rust, MIT) – CI tải bản phát hành v0.1.68 về Frameworks/
+      - framework: Frameworks/IDevice.xcframework
+        embed: false
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: CoreFoundation.framework
+      - sdk: libc++.tbd
+      - sdk: libresolv.tbd
     info:
       path: Info.plist
       properties:
@@ -27,6 +36,8 @@ targets:
         UIApplicationSupportsIndirectInputEvents: true
         ITSAppUsesNonExemptEncryption: false
         NSLocalNetworkUsageDescription: Kết nối tới server Home Signer trong mạng nhà.
+        BGTaskSchedulerPermittedIdentifiers: [com.homesigner.app.refresh]
+        UIBackgroundModes: [fetch]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         # Cho phép "Mở bằng Home Signer" với file .ipa từ Tệp, Zalo, Telegram…
