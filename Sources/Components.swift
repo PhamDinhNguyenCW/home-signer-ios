@@ -74,6 +74,27 @@ struct AppMonogram: View {
     }
 }
 
+/// Icon thật của app (server lấy từ file IPA); chưa tải được thì hiện chữ cái đầu.
+struct AppIconView: View {
+    @EnvironmentObject var store: SignerStore
+    let app: SignedApp
+    var size: CGFloat = 48
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
+        AsyncImage(url: store.absoluteURL(app.iconUrl)) { phase in
+            if let img = phase.image {
+                img.resizable().interpolation(.high).scaledToFill()
+                    .frame(width: size, height: size).clipShape(shape)
+                    .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+            } else {
+                AppMonogram(name: app.displayName, size: size)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
 struct ExpiryBar: View {
     let fraction: Double
 

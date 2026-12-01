@@ -16,6 +16,12 @@ final class SignerStore: ObservableObject {
     private var api: APIClient { APIClient(baseURL: serverURL, password: webPassword) }
     private var pollTask: Task<Void, Never>?
 
+    func absoluteURL(_ path: String?) -> URL? {
+        guard let path else { return nil }
+        let base = serverURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return URL(string: base + path)
+    }
+
     var isConnected: Bool { status != nil && connectionError == nil }
 
     func startPolling() {

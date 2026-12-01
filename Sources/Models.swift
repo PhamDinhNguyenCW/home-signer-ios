@@ -24,6 +24,7 @@ struct SignedApp: Decodable, Identifiable, Hashable {
     var installedVia: String?
     var installError: String?
     var installing: Bool
+    var iconUrl: String?
 
     var displayName: String { name ?? bundleId ?? id }
 

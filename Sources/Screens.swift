@@ -20,10 +20,7 @@ struct HomeScreen: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Home Signer").font(.largeTitle.weight(.bold))
-            Text("Ký & cài app qua server Dell").font(.subheadline).foregroundStyle(.secondary)
-        }
+        Text("Home Signer").font(.largeTitle.weight(.bold))
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 8)
     }
@@ -107,7 +104,7 @@ struct HomeScreen: View {
         if let next = s.apps.filter({ $0.expiryDate != nil }).min(by: { $0.expiryDate! < $1.expiryDate! }) {
             GlassCard {
                 HStack(spacing: 14) {
-                    AppMonogram(name: next.displayName, size: 44)
+                    AppIconView(app: next, size: 44)
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Sắp hết hạn nhất").font(.caption).foregroundStyle(.secondary)
                         Text(next.displayName).font(.headline)
@@ -156,7 +153,7 @@ struct AppsScreen: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
-                    AppMonogram(name: app.displayName)
+                    AppIconView(app: app)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(app.displayName).font(.headline).lineLimit(1)
                         Text("v\(app.version ?? "?")").font(.caption).foregroundStyle(.secondary)
