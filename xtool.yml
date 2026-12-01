@@ -1,0 +1,6 @@
+version: 1
+bundleID: com.homesigner.app
+infoPath: xtool-Info.plist
+resources:
+  - XtoolResources/AppIcon60x60@2x.png
+  - XtoolResources/AppIcon60x60@3x.png

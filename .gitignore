@@ -4,3 +4,6 @@ Payload/
 *.ipa
 .DS_Store
 Frameworks/
+.build/
+xtool/
+.bsp/
