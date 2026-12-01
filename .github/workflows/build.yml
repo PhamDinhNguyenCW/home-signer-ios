@@ -1,0 +1,40 @@
+# Build app iOS KHÔNG ký (unsigned IPA) trên máy macOS của GitHub.
+# Server Home Signer trên Dell sẽ ký bằng Apple ID rồi cài vào iPhone.
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cài XcodeGen
+        run: brew install xcodegen
+
+      - name: Tạo project Xcode
+        run: xcodegen generate
+
+      - name: Build (không ký)
+        run: |
+          xcodebuild -project HomeSigner.xcodeproj -scheme HomeSigner \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            clean build | xcpretty || exit ${PIPESTATUS[0]}
+
+      - name: Đóng gói IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/HomeSigner.app Payload/
+          zip -qry HomeSigner.ipa Payload
+          ls -lh HomeSigner.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HomeSigner-ipa
+          path: HomeSigner.ipa
