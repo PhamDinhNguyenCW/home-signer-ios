@@ -43,6 +43,8 @@ final class APIClient: NSObject, URLSessionDownloadDelegate {
         var r = URLRequest(url: u)
         r.httpMethod = method
         r.setValue("HomeSigner-iOS/2.0", forHTTPHeaderField: "User-Agent")
+        let ips = LocalIPs.header
+        if !ips.isEmpty { r.setValue(ips, forHTTPHeaderField: "X-HS-Local-IPs") }
         if !password.isEmpty { r.setValue(password, forHTTPHeaderField: "X-HS-Password") }
         if !deviceUDID.isEmpty { r.setValue(deviceUDID, forHTTPHeaderField: "X-HS-Device") }
         r.setValue(deviceName.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "iPhone",
